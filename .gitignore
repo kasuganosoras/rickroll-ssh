@@ -1,0 +1,9 @@
+# built binary
+/rickroll
+/dist/
+# runtime state
+/data/
+# raw video / generated intermediates
+/rickroll.mp4
+*.rgb
+*.rkf
