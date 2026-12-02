@@ -1,36 +1,51 @@
-# Rickroll SSH —— 把每个命令变成一场 Rick Roll。
-# 修改后重启进程即可生效。
+# Rickroll SSH — turn every command into a Rick Roll.
+# Restart the process after changing this file.
 
 server:
-  # 监听地址。想从其他机器连接就保持 0.0.0.0；只在本机演示可改为 127.0.0.1:2222。
+  # Listen address. Keep 0.0.0.0 to accept remote connections; use
+  # 127.0.0.1:2222 for local demos only.
   listen: "0.0.0.0:2222"
-  # 首次启动会自动生成 Ed25519 主机密钥，并复用这个文件。
+  # Generated on first start (Ed25519) and reused afterwards.
   host_key: "data/host_key"
-  # 客户端看到的 SSH 版本字符串。改成一个你喜欢的 OpenSSH 版本即可。
+  # SSH identification string shown to clients. Any OpenSSH version works.
   ssh_banner: "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5"
   handshake_timeout_seconds: 30
   max_connections: 64
 
 auth:
-  # 唯一可以登录的用户名和密码。
-  username: "root"
-  password: "Aa123456"
-  # 接受任意 SSH 公钥（仍然只允许上面的用户名）。
+  # Accounts that may log in. Add as many as you like.
+  accounts:
+    - username: "root"
+      password: "Aa123456"
+    - username: "deploy"
+      password: "Deploy@2024"
+  # Accept any username with any password. Keep this false on any real host.
+  accept_any_account: false
+  # Accept any SSH public key. Only the usernames above are allowed unless
+  # accept_any_account is enabled.
   accept_any_key: true
   max_attempts: 6
 
+  # Legacy single-account form; only used when `accounts` is omitted.
+  # username: "root"
+  # password: "Aa123456"
+
 shell:
-  # 登录后伪装的主机信息。
+  # Fake host information shown after login.
   hostname: "prod-db-01"
   os: "Ubuntu 24.04.2 LTS"
   kernel: "6.8.0-60-generic"
   last_login_from: "10.10.14.37"
 
 playback:
-  # 1.0 = 与源视频完全相同的 3 分 33 秒；一般不要改。
+  # 1.0 matches the source video (3:33); usually leave this alone.
   speed: 1.0
+  # External LRC lyrics file. Empty uses the embedded copy; a configured file
+  # is loaded at startup, so restart after editing it.
+  lyrics_file: ""
+  # lyrics_file: "internal/player/lyrics.lrc"
 
 stats:
-  # 只记录成功认证且至少触发过一次播放的连接。
-  # 设为空字符串可关闭统计。
+  # Only connections that authenticated and started at least one playback are
+  # recorded. Set to an empty string to disable.
   file: "data/visitors.jsonl"

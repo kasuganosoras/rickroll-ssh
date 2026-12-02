@@ -2,6 +2,7 @@
 package config
 
 import (
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net"
@@ -13,6 +14,12 @@ import (
 
 // DefaultPath is used when no --config flag is supplied.
 const DefaultPath = "config.yaml"
+
+// Built-in credentials used when the config file does not specify any account.
+const (
+	DefaultUsername = "root"
+	DefaultPassword = "Aa123456"
+)
 
 // Config is the top-level configuration file.
 type Config struct {
@@ -32,12 +39,81 @@ type ServerConfig struct {
 	MaxConnections          int    `yaml:"max_connections"`
 }
 
-// AuthConfig controls the only accepted credentials.
+// Account is one accepted username/password pair.
+type Account struct {
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+}
+
+// AuthConfig controls which credentials may log in.
+//
+// Accounts is the preferred form and may hold any number of users. Username
+// and Password are the legacy single-account form, kept so old config files
+// keep working; they are only used when Accounts is empty. If both are set,
+// Accounts wins.
 type AuthConfig struct {
-	Username     string `yaml:"username"`
-	Password     string `yaml:"password"`
-	AcceptAnyKey bool   `yaml:"accept_any_key"`
-	MaxAttempts  int    `yaml:"max_attempts"`
+	Username string    `yaml:"username"`
+	Password string    `yaml:"password"`
+	Accounts []Account `yaml:"accounts"`
+	// AcceptAnyAccount admits any username with any password, which turns the
+	// server into a login magnet: nobody is ever turned away.
+	AcceptAnyAccount bool `yaml:"accept_any_account"`
+	AcceptAnyKey     bool `yaml:"accept_any_key"`
+	MaxAttempts      int  `yaml:"max_attempts"`
+}
+
+// Credentials returns the accounts that may log in. The legacy single
+// username/password pair is used only when no accounts list is configured.
+func (a *AuthConfig) Credentials() []Account {
+	if len(a.Accounts) > 0 {
+		return a.Accounts
+	}
+	if a.Username != "" || a.Password != "" {
+		return []Account{{Username: a.Username, Password: a.Password}}
+	}
+	return []Account{{Username: DefaultUsername, Password: DefaultPassword}}
+}
+
+// LoginAllowed reports whether password authenticates username. Comparisons
+// are constant-time and the whole account list is always scanned so rejected
+// attempts do not leak which username matched.
+func (a *AuthConfig) LoginAllowed(username string, password []byte) bool {
+	if a.AcceptAnyAccount {
+		return true
+	}
+	allowed := false
+	for _, acc := range a.Credentials() {
+		userOK := subtle.ConstantTimeCompare([]byte(username), []byte(acc.Username)) == 1
+		passOK := subtle.ConstantTimeCompare(password, []byte(acc.Password)) == 1
+		if userOK && passOK {
+			allowed = true
+		}
+	}
+	return allowed
+}
+
+// UserAllowed reports whether username may authenticate with an SSH public
+// key. With accept_any_account enabled every username is allowed.
+func (a *AuthConfig) UserAllowed(username string) bool {
+	if a.AcceptAnyAccount {
+		return true
+	}
+	for _, acc := range a.Credentials() {
+		if subtle.ConstantTimeCompare([]byte(username), []byte(acc.Username)) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// Usernames returns every configured login name, for logging at startup.
+func (a *AuthConfig) Usernames() []string {
+	accounts := a.Credentials()
+	names := make([]string, 0, len(accounts))
+	for _, acc := range accounts {
+		names = append(names, acc.Username)
+	}
+	return names
 }
 
 // ShellConfig controls the fake host shown after login.
@@ -52,6 +128,9 @@ type ShellConfig struct {
 type PlaybackConfig struct {
 	// Speed is a multiplier. 1.0 preserves the source video's timing exactly.
 	Speed float64 `yaml:"speed"`
+	// LyricsFile is an external LRC file. Empty uses the embedded lyrics; a
+	// configured file is loaded at startup.
+	LyricsFile string `yaml:"lyrics_file"`
 }
 
 // StatsConfig controls the visitor history. An empty file disables recording.
@@ -71,8 +150,8 @@ func Default() Config {
 			MaxConnections:          64,
 		},
 		Auth: AuthConfig{
-			Username:     "root",
-			Password:     "Aa123456",
+			Username:     DefaultUsername,
+			Password:     DefaultPassword,
 			AcceptAnyKey: true,
 			MaxAttempts:  6,
 		},
@@ -132,11 +211,34 @@ func (c *Config) Validate() error {
 	if c.Server.MaxConnections <= 0 || c.Server.MaxConnections > 10000 {
 		return errors.New("server.max_connections must be between 1 and 10000")
 	}
-	if strings.TrimSpace(c.Auth.Username) == "" {
-		return errors.New("auth.username must not be empty")
-	}
-	if c.Auth.Password == "" {
-		return errors.New("auth.password must not be empty")
+	if len(c.Auth.Accounts) > 0 {
+		seen := make(map[string]struct{}, len(c.Auth.Accounts))
+		for i, acc := range c.Auth.Accounts {
+			name := strings.TrimSpace(acc.Username)
+			if name == "" {
+				return fmt.Errorf("auth.accounts[%d].username must not be empty", i)
+			}
+			if strings.ContainsAny(acc.Username, " \t\r\n") {
+				return fmt.Errorf("auth.accounts[%d].username must not contain whitespace", i)
+			}
+			if acc.Password == "" {
+				return fmt.Errorf("auth.accounts[%d].password must not be empty", i)
+			}
+			if _, dup := seen[acc.Username]; dup {
+				return fmt.Errorf("auth.accounts contains duplicate username %q", acc.Username)
+			}
+			seen[acc.Username] = struct{}{}
+		}
+	} else if !c.Auth.AcceptAnyAccount {
+		if strings.TrimSpace(c.Auth.Username) == "" {
+			return errors.New("auth.username must not be empty (configure auth.accounts or auth.accept_any_account)")
+		}
+		if strings.ContainsAny(c.Auth.Username, " \t\r\n") {
+			return errors.New("auth.username must not contain whitespace")
+		}
+		if c.Auth.Password == "" {
+			return errors.New("auth.password must not be empty (configure auth.accounts or auth.accept_any_account)")
+		}
 	}
 	if c.Auth.MaxAttempts <= 0 || c.Auth.MaxAttempts > 20 {
 		return errors.New("auth.max_attempts must be between 1 and 20")

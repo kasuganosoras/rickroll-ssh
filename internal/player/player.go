@@ -131,7 +131,7 @@ func (l *Library) Fit(termCols, termRows int) Tier {
 }
 
 // Player plays a video at its native speed (unless a speed multiplier is set)
-// and overlays the embedded lyrics on the video timeline.
+// and overlays the configured lyrics on the video timeline.
 type Player struct {
 	Library *Library
 	Lyrics  *Lyrics
@@ -140,11 +140,22 @@ type Player struct {
 
 // New creates a player using the embedded animation tiers and lyrics.
 func New(speed float64) (*Player, error) {
+	return NewWithLyrics(speed, "")
+}
+
+// NewWithLyrics creates a player. An empty lyricsPath selects the embedded LRC;
+// otherwise that file is loaded once at startup.
+func NewWithLyrics(speed float64, lyricsPath string) (*Player, error) {
 	lib, err := Load()
 	if err != nil {
 		return nil, err
 	}
-	lyrics, err := LoadLyrics()
+	var lyrics *Lyrics
+	if lyricsPath == "" {
+		lyrics, err = LoadLyrics()
+	} else {
+		lyrics, err = LoadLyricsFile(lyricsPath)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("load lyrics: %w", err)
 	}

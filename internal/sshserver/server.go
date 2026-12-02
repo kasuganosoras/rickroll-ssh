@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -58,9 +57,9 @@ func New(cfg config.Config, logger *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := player.New(cfg.Playback.Speed)
+	p, err := player.NewWithLyrics(cfg.Playback.Speed, cfg.Playback.LyricsFile)
 	if err != nil {
-		return nil, fmt.Errorf("load animation: %w", err)
+		return nil, fmt.Errorf("prepare player: %w", err)
 	}
 	store, err := stats.New(cfg.Stats.File)
 	if err != nil {
@@ -76,15 +75,11 @@ func New(cfg config.Config, logger *slog.Logger) (*Server, error) {
 		conns:  make(map[net.Conn]struct{}),
 	}
 
-	wantUser := []byte(cfg.Auth.Username)
-	wantPass := []byte(cfg.Auth.Password)
 	s.sshCfg = &ssh.ServerConfig{
 		ServerVersion: cfg.Server.SSHBanner,
 		MaxAuthTries:  cfg.Auth.MaxAttempts,
 		PasswordCallback: func(conn ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
-			userOK := subtle.ConstantTimeCompare([]byte(conn.User()), wantUser) == 1
-			passOK := subtle.ConstantTimeCompare(password, wantPass) == 1
-			if userOK && passOK {
+			if cfg.Auth.LoginAllowed(conn.User(), password) {
 				logger.Info("login accepted",
 					"user", conn.User(),
 					"remote", conn.RemoteAddr().String())
@@ -98,8 +93,8 @@ func New(cfg config.Config, logger *slog.Logger) (*Server, error) {
 	}
 	if cfg.Auth.AcceptAnyKey {
 		s.sshCfg.PublicKeyCallback = func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			if subtle.ConstantTimeCompare([]byte(conn.User()), wantUser) != 1 {
-				logger.Warn("public key rejected: wrong user",
+			if !cfg.Auth.UserAllowed(conn.User()) {
+				logger.Warn("public key rejected: unknown user",
 					"user", conn.User(),
 					"remote", conn.RemoteAddr().String(),
 					"key_type", key.Type(),
@@ -118,6 +113,9 @@ func New(cfg config.Config, logger *slog.Logger) (*Server, error) {
 
 	logger.Info("ssh host key ready", "fingerprint", fingerprint)
 	logger.Info("animation ready", "detail", p.Info())
+	if cfg.Playback.LyricsFile != "" {
+		logger.Info("external lyrics enabled", "path", cfg.Playback.LyricsFile)
+	}
 	if store.Enabled() {
 		logger.Info("visitor stats enabled", "file", cfg.Stats.File)
 	}

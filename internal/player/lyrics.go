@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -12,11 +13,16 @@ import (
 	"time"
 )
 
-// The timestamped lyrics match the source video. Edit this file and rebuild to
-// change the subtitles; `[mm:ss.xx]` with no text clears the line.
+// The timestamped lyrics match the source video. This copy is embedded as a
+// fallback; playback.lyrics_file can point at an external LRC file that is
+// loaded at startup.
 //
 //go:embed lyrics.lrc
 var embeddedLyrics string
+
+// MaxLyricsSize guards against accidentally pointing lyrics_file at a huge
+// non-LRC file.
+const MaxLyricsSize = 4 << 20
 
 var lrcLine = regexp.MustCompile(`^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\](.*)$`)
 
@@ -34,6 +40,30 @@ type Lyrics struct {
 // LoadLyrics parses the embedded LRC file.
 func LoadLyrics() (*Lyrics, error) {
 	return ParseLyrics(strings.NewReader(embeddedLyrics))
+}
+
+// LoadLyricsFile parses an external LRC file.
+func LoadLyricsFile(path string) (*Lyrics, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("read lyrics %q: %w", path, err)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("read lyrics %q: is a directory", path)
+	}
+	if info.Size() > MaxLyricsSize {
+		return nil, fmt.Errorf("lyrics %q is too large: %d bytes (max %d)", path, info.Size(), MaxLyricsSize)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("read lyrics %q: %w", path, err)
+	}
+	defer f.Close()
+	l, err := ParseLyrics(f)
+	if err != nil {
+		return nil, fmt.Errorf("parse lyrics %q: %w", path, err)
+	}
+	return l, nil
 }
 
 // ParseLyrics parses LRC timestamps such as "[00:19.73]We're no strangers".

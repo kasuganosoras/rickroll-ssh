@@ -40,12 +40,12 @@ type ipSummary struct {
 }
 
 func printVisits(w io.Writer, path string, visits []stats.Visit, limit int) {
-	fmt.Fprintln(w, "Rickroll 访客统计")
-	fmt.Fprintf(w, "数据文件: %s\n", path)
+	fmt.Fprintln(w, "Rickroll visitor statistics")
+	fmt.Fprintf(w, "Data file: %s\n", path)
 
 	sort.SliceStable(visits, func(i, j int) bool { return visits[i].Started.Before(visits[j].Started) })
 	if len(visits) == 0 {
-		fmt.Fprintln(w, "\n暂无记录。只有成功认证并至少触发过一次 Rickroll 的连接才会被统计。")
+		fmt.Fprintln(w, "\nNo records yet. Only successfully authenticated connections that started at least one Rickroll playback are counted.")
 		return
 	}
 
@@ -53,7 +53,9 @@ func printVisits(w io.Writer, path string, visits []stats.Visit, limit int) {
 		totalDuration  time.Duration
 		totalPlaybacks int
 		byIP           = make(map[string]*ipSummary)
+		byUser         = make(map[string]int)
 		ipWidth        = 15
+		userWidth      = 8
 	)
 	for _, v := range visits {
 		d := v.Duration()
@@ -62,6 +64,14 @@ func printVisits(w io.Writer, path string, visits []stats.Visit, limit int) {
 		if len(v.IP) > ipWidth {
 			ipWidth = len(v.IP)
 		}
+		user := v.User
+		if user == "" {
+			user = "-"
+		}
+		if len(user) > userWidth {
+			userWidth = len(user)
+		}
+		byUser[user]++
 		s, ok := byIP[v.IP]
 		if !ok {
 			s = &ipSummary{ip: v.IP}
@@ -76,25 +86,34 @@ func printVisits(w io.Writer, path string, visits []stats.Visit, limit int) {
 	if ipWidth > 39 {
 		ipWidth = 39
 	}
+	if userWidth > 20 {
+		userWidth = 20
+	}
 
-	fmt.Fprintf(w, "\n被 Rickroll 的成功连接: %d\n", len(visits))
-	fmt.Fprintf(w, "独立 IP: %d\n", len(byIP))
-	fmt.Fprintf(w, "总连接时长: %s\n", formatDuration(totalDuration))
-	fmt.Fprintf(w, "平均连接时长: %s\n", formatDuration(totalDuration/time.Duration(len(visits))))
-	fmt.Fprintf(w, "总播放次数: %d\n", totalPlaybacks)
+	fmt.Fprintf(w, "\nSuccessful Rickroll connections: %d\n", len(visits))
+	fmt.Fprintf(w, "Unique IPs: %d\n", len(byIP))
+	fmt.Fprintf(w, "Unique accounts: %d\n", len(byUser))
+	fmt.Fprintf(w, "Total connection time: %s\n", formatDuration(totalDuration))
+	fmt.Fprintf(w, "Average connection time: %s\n", formatDuration(totalDuration/time.Duration(len(visits))))
+	fmt.Fprintf(w, "Total playbacks: %d\n", totalPlaybacks)
 
 	start := 0
 	if limit > 0 && len(visits) > limit {
 		start = len(visits) - limit
 	}
 	recent := visits[start:]
-	fmt.Fprintf(w, "\n最近访客（%d 条）:\n", len(recent))
-	fmt.Fprintf(w, "  %-19s  %-*s  %-10s  %s\n", "时间", ipWidth, "IP", "连接时长", "播放")
+	fmt.Fprintf(w, "\nRecent visitors (%d):\n", len(recent))
+	fmt.Fprintf(w, "  %-19s  %-*s  %-*s  %-10s  %s\n", "Time", ipWidth, "IP", userWidth, "Account", "Duration", "Plays")
 	for i := len(recent) - 1; i >= 0; i-- {
 		v := recent[i]
-		fmt.Fprintf(w, "  %-19s  %-*s  %-10s  %d\n",
+		user := v.User
+		if user == "" {
+			user = "-"
+		}
+		fmt.Fprintf(w, "  %-19s  %-*s  %-*s  %-10s  %d\n",
 			v.Started.Local().Format("2006-01-02 15:04:05"),
 			ipWidth, truncate(v.IP, ipWidth),
+			userWidth, truncate(user, userWidth),
 			formatDuration(v.Duration()), v.Playbacks)
 	}
 
@@ -111,8 +130,8 @@ func printVisits(w io.Writer, path string, visits []stats.Visit, limit int) {
 		}
 		return summaries[i].lastSeen.After(summaries[j].lastSeen)
 	})
-	fmt.Fprintln(w, "\n按 IP 汇总:")
-	fmt.Fprintf(w, "  %-*s  %5s  %-10s  %s\n", ipWidth, "IP", "次数", "总时长", "最后出现")
+	fmt.Fprintln(w, "\nBy IP:")
+	fmt.Fprintf(w, "  %-*s  %5s  %-10s  %s\n", ipWidth, "IP", "Visits", "Total", "Last seen")
 	for _, s := range summaries {
 		fmt.Fprintf(w, "  %-*s  %5d  %-10s  %s\n",
 			ipWidth, truncate(s.ip, ipWidth), s.count, formatDuration(s.total),

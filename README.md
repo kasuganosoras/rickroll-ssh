@@ -1,75 +1,93 @@
 # Rickroll SSH
 
-一个用 Go 写的“假 SSH 服务器”。
+English | [简体中文](README.zh.md)
 
-用 `root` / `Aa123456` 登录后，你会看到一个很像生产环境 Ubuntu 主机的 MOTD 和 zsh 提示符。无论你输入什么命令，它都会在终端里播放 **Rick Astley - Never Gonna Give You Up** 的彩色字符画——时长、节奏与原视频一致。
+A fake SSH server written in Go.
 
-> 这不是一个真实的 shell。命令不会执行，只会触发整活。
+Log in with any account from `config.yaml` (defaults: `root` / `Aa123456` and `deploy` / `Deploy@2024`) and you land on something that looks like a production Ubuntu box: a believable MOTD, a zsh-style prompt, and nothing else. Whatever command you type, the server plays a color terminal animation of **Rick Astley - Never Gonna Give You Up**, with the same timing and pacing as the source video.
 
-![假 zsh 与终端字符画](docs/preview.png)
+> This is not a real shell. Commands are never executed; they only start the joke.
 
-## 特性
+![Fake zsh and terminal character art](docs/preview.png)
 
-- 纯 Go SSH 服务端，支持密码和**任意 SSH 公钥**登录，默认用户 `root` / 密码 `Aa123456`
-- 仿 Ubuntu MOTD、系统负载、内存、更新提示、Last login
-- 仿 zsh 提示符：`root@prod-db-01:~#`
-- 除退出类命令外，任何命令都会被拦截并播放字符画
-- `exit` / `logout` / `quit` / `poweroff` / `halt` / `reboot` / `shutdown` 直接断开连接
-- 5 档分辨率（60×34 → 160×90），按终端尺寸自动选档；窗口缩放时实时切换
-- 内嵌 LRC 歌词，按视频时间轴同步；当前行高亮、下一行预告
-- 用 `▀` 半块字符渲染，小终端自动降采样，大终端使用更高清的内嵌帧
-- xterm-256 色，12.5 fps，总时长 **3:33.04**，与源视频一致
-- 播放中按 `q` 或 `Ctrl+C` 可跳过，播放结束后回到假 shell
-- 窗口太小时自动等比缩放；窗口变大也不会浪费像素
-- 记录成功认证且触发过播放的访客 IP、连接时长和播放次数，可用 `./rickroll view` 查看
-- 首次启动自动生成并持久化 Ed25519 SSH 主机密钥
-- 动画帧内嵌进二进制；运行时不依赖 ffmpeg、视频文件或网络
+## Features
 
-## 快速开始
+- Pure-Go SSH server with password auth and **any SSH public key**
+- **Any number of accounts and passwords**, plus an optional "any username + any password" mode
+- Prompt and window title show the real login name, e.g. `deploy@prod-db-01:~$`
+- Fake Ubuntu MOTD with load average, memory, pending updates, and last login
+- zsh-style prompt: `root@prod-db-01:~#`
+- Every command is intercepted and triggers the animation, except disconnect commands
+- `exit` / `logout` / `quit` / `poweroff` / `halt` / `reboot` / `shutdown` close the connection immediately
+- 5 resolution tiers (60×34 → 160×90), auto-selected for the terminal size and switched live on resize
+- Embedded LRC lyrics synced to the video timeline, with the current line highlighted and the next line previewed
+- Optional external LRC file, loaded once at startup
+- Rendered with `▀` half-block characters: small terminals are downsampled, large ones get the higher-resolution embedded frames
+- xterm-256 color, 12.5 fps, **3:33.04** total, matching the source video
+- Press `q` or `Ctrl+C` to skip playback and return to the fake shell
+- Auto-scales down when the window is too small and never upscales beyond 160×90
+- `./rickroll convert input.mp4` turns any video into a character-art asset
+- Records visitor IPs, connection duration, and playback counts for authenticated sessions that actually played something; inspect with `./rickroll view`
+- Generates and persists an Ed25519 SSH host key on first start
+- Animation frames are embedded in the binary: no ffmpeg, video file, or network access at runtime
 
-要求：Go 1.24+。只有重新生成动画时才需要 ffmpeg。
+## Quick start
+
+Requirements: Go 1.24+. ffmpeg is only needed when regenerating the animation.
 
 ```bash
-cd /home/akkariin/PrivateProject/rickroll
+# Build
+make            # or: go build -o rickroll ./cmd/rickroll
 
-# 构建
-make            # 或 go build -o rickroll ./cmd/rickroll
-
-# 启动（默认 0.0.0.0:2222）
+# Start (listens on 0.0.0.0:2222 by default)
 ./rickroll
 ```
 
-另开一个终端：
+In another terminal:
 
 ```bash
 ssh -p 2222 root@127.0.0.1
-# 密码：Aa123456
+# Password: Aa123456
+# Or try deploy / Deploy@2024
 ```
 
-登录后随便敲一个命令：
+Then type any command:
 
 ```text
 root@prod-db-01:~# whoami
 ```
 
-然后，Rick 就来了。
+And there he is.
 
-## 配置
+## Configuration
 
-配置在 [`config.yaml`](config.yaml)，改完重启进程生效：
+Settings live in [`config.yaml`](config.yaml); restart the process after editing:
 
 ```yaml
 server:
   listen: "0.0.0.0:2222"
   host_key: "data/host_key"
   ssh_banner: "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5"
+  handshake_timeout_seconds: 30
+  max_connections: 64
 
 auth:
-  username: "root"
-  password: "Aa123456"
-  # 接受任意 SSH 公钥，但仍然只允许上面的用户名。
+  # Any number of accounts; usernames must be unique, passwords must not be empty.
+  accounts:
+    - username: "root"
+      password: "Aa123456"
+    - username: "deploy"
+      password: "Deploy@2024"
+  # Accept any username with any password. Keep this false on any real host.
+  accept_any_account: false
+  # Accept any SSH public key, but only for the usernames listed above
+  # (unless accept_any_account is enabled).
   accept_any_key: true
   max_attempts: 6
+
+  # Legacy single-account form; only used when `accounts` is omitted.
+  # username: "root"
+  # password: "Aa123456"
 
 shell:
   hostname: "prod-db-01"
@@ -78,61 +96,119 @@ shell:
   last_login_from: "10.10.14.37"
 
 playback:
-  speed: 1.0   # 1.0 保持原视频节奏，一般不要改
+  speed: 1.0   # 1.0 matches the source video; usually leave this alone
+  # External LRC lyrics file; empty uses the embedded copy.
+  # A configured file is loaded once at startup, so restart after editing it.
+  lyrics_file: ""
+  # lyrics_file: "internal/player/lyrics.lrc"
 
 stats:
-  # 成功认证且至少触发过一次播放的连接才会写入。
-  # 设为空字符串可关闭统计。
+  # Only connections that authenticated and started at least one playback are
+  # recorded. Set to an empty string to disable.
   file: "data/visitors.jsonl"
 ```
 
-命令行也可以覆盖监听地址：
+### Account rules
+
+- When `auth.accounts` is non-empty it is the only source of accounts. Every username in the list can log in with its password, and with any public key when `accept_any_key` is enabled.
+- Removing `accounts` and keeping only the legacy `username` / `password` fields gives you single-account mode; old config files keep working unchanged.
+- With `accept_any_account: true` the server stops checking passwords entirely: any username and any password reach the fake shell. Great for a "come one, come all" prank, **never for anything resembling a real host**.
+- The prompt uses the username the client actually sent, e.g. `alice@prod-db-01:~$`; `root` gets `#`, everyone else gets `$`.
+
+The listen address can also be overridden on the command line:
 
 ```bash
 ./rickroll -listen 127.0.0.1:2222
 ./rickroll -config /path/to/config.yaml
 ```
 
-其他参数：
+Other flags:
 
 ```bash
+./rickroll help
 ./rickroll -version
 ./rickroll -debug
 ```
 
-## 操作
+## Controls
 
-| 输入 | 效果 |
+| Input | Effect |
 | --- | --- |
-| 任意非空命令 + 回车 | 开始 Rick Roll |
-| `exit` / `logout` / `quit` / `poweroff` / `halt` / `reboot` / `shutdown` | 直接断开连接 |
-| 播放中按 `q` / `Ctrl+C` | 跳过播放，回到提示符 |
-| `Ctrl+C` | 取消当前输入 |
-| `Ctrl+D`（空行） | 退出登录 |
-| `Ctrl+L` / `Ctrl+U` / `Ctrl+W` | 清屏 / 清行 / 删词 |
-| 方向键 | 忽略（假 shell 不处理光标移动） |
+| Any non-empty command + Enter | Start the Rick Roll |
+| `exit` / `logout` / `quit` / `poweroff` / `halt` / `reboot` / `shutdown` | Disconnect immediately |
+| `q` / `Ctrl+C` during playback | Skip playback and return to the prompt |
+| `Ctrl+C` at the prompt | Cancel the current input |
+| `Ctrl+D` (empty line) | Log out |
+| `Ctrl+L` / `Ctrl+U` / `Ctrl+W` | Clear screen / line / previous word |
+| Arrow keys | Ignored (the fake shell does not move the cursor) |
 
-## 分辨率自动切换
+## Converting a video to character art
 
-内嵌了 5 档分辨率，播放器会选择“能完整放进当前终端”的最大一档：
+The `convert` subcommand turns any video into the character-art asset the server uses (`.rkf.gz`):
 
-| 档位 | 终端至少需要 | 典型场景 |
+```bash
+# Produce input.rkf.gz at 100 columns with the aspect ratio taken from the video
+./rickroll convert input.mp4
+
+# Explicit size and frame rate, plus a first-frame preview
+./rickroll convert input.mp4 -width 120 -fps 15 -preview
+
+# Replace one tier using the same rickroll.mp4 (drop-in when timing matches)
+./rickroll convert rickroll.mp4 -width 100 -height 56 \
+  -out internal/player/assets/rickroll-100x56.rkf.gz
+make build
+```
+
+Flags:
+
+| Flag | Description |
+| --- | --- |
+| `-out <path>` | Output path; `-` writes to stdout (default `<input>.rkf.gz`) |
+| `-width <cols>` | Art width in columns; 0 means auto (default 100) |
+| `-height <pixels>` | Pixel height, two pixels per row; odd values round up, 0 derives it from the video aspect ratio |
+| `-fps <rate>` | Output frame rate (default 12.5) |
+| `-quiet` | Hide progress output |
+| `-preview` | Print the first frame in the terminal when done |
+
+Notes:
+
+- Requires `ffmpeg`. Reading the video dimensions requires `ffprobe`; when it is unavailable the tool assumes 16:9.
+- The output format is identical to the embedded assets: a 24-byte header followed by one xterm-256 palette index per pixel, gzip-compressed.
+- When replacing assets in the repo, every tier must share the same frame count and duration or the player refuses to load them. To swap the whole video, regenerate all tiers with `make asset`.
+- `-preview` prints real character art, so the terminal must support UTF-8 and 256 colors.
+
+## Resolution tiers
+
+Five tiers are embedded. The player picks the largest one that fits the current terminal completely:
+
+| Tier | Terminal needs at least | Typical use |
 | --- | --- | --- |
-| 60×34 | 60×17 | 小窗口、分屏 |
-| 78×44 | 78×22 | 经典 80×24 |
-| 100×56 | 100×28 | 中等窗口 |
-| 120×68 | 120×34 | 宽终端 |
-| 160×90 | 160×45 | 大屏 / 全屏 |
+| 60×34 | 60×17 | Small windows, split panes |
+| 78×44 | 78×22 | Classic 80×24 |
+| 100×56 | 100×28 | Medium windows |
+| 120×68 | 120×34 | Wide terminals |
+| 160×90 | 160×45 | Large screens, fullscreen |
 
-如果终端比最小档还小，会把 60×34 等比缩放；比最大档还大时保持 160×90 居中，不做无意义的放大。播放中调整窗口大小，下一帧会自动重新选档。
+Terminals smaller than the smallest tier get the 60×34 art scaled down proportionally; terminals larger than the biggest tier keep 160×90 centered instead of pointlessly upscaling. Resizing the window mid-playback re-selects the tier on the next frame.
 
-160×45 终端下的 160×90 档位：
+The 160×90 tier in a 160×45 terminal:
 
-![160×90 档位](docs/preview-large.png)
+![160×90 tier](docs/preview-large.png)
 
-## 歌词
+## Lyrics
 
-歌词在 [`internal/player/lyrics.lrc`](internal/player/lyrics.lrc)，随二进制一起嵌入。格式就是标准 LRC：
+The default lyrics are embedded from [`internal/player/lyrics.lrc`](internal/player/lyrics.lrc). To change them without rebuilding, point the config at an external file:
+
+```yaml
+playback:
+  lyrics_file: "lyrics.lrc"
+```
+
+- The file is read once at startup; restart the service after editing it.
+- An empty `lyrics_file` uses the embedded copy; relative paths resolve against the process working directory.
+- Files are capped at 4 MiB to avoid accidentally loading something else. A missing or malformed file fails startup so problems surface early.
+
+The format is standard LRC:
 
 ```text
 [00:19.73]We're no strangers to love
@@ -140,55 +216,62 @@ stats:
 [00:35.88]
 ```
 
-- 当前行用粗体白字显示，下一行用暗色预告
-- 只有时间戳、没有文字的行会清空歌词（间奏/停顿）
-- 歌词按**源视频时间轴**查找，所以 `playback.speed` 改成 2.0 时歌词也会跟着加速，不会失同步
-- 播放器优先在画面下方预留 2 行；终端高度不够时改为覆盖在画面最底部 2 行，不牺牲分辨率档位
-- 修改后重新 `make build` 即可，不需要重新生成视频资源
+- The current line is bold white; the next line is previewed dimmed.
+- Timestamp-only lines clear the display (instrumental breaks).
+- Lyrics are looked up on the **source video timeline**, so setting `playback.speed` to 2.0 speeds them up in sync instead of drifting.
+- The player reserves 2 rows below the art when possible, and otherwise overlays the bottom 2 rows instead of dropping to a lower resolution tier.
+- Changing the embedded file requires `make build`; with an external file, restarting the service is enough and no video asset needs regenerating.
 
-## 访客统计
+## Visitor stats
 
-只有**成功 SSH 认证且至少触发过一次 Rickroll 播放**的连接才会写入统计；失败的密码/密钥尝试、只看一眼就 `exit` 的连接不会计入。
+Only connections that **successfully authenticated and started at least one Rickroll playback** are recorded. Failed password/key attempts and quick `exit` connections are not counted.
 
-每条记录包含：
+Each record contains:
 
-- `ip`：访客 IP（不含临时端口）
-- `user`：成功认证的用户名
-- `started` / `ended`：连接建立和断开时间
-- `duration_ms`：整个 SSH 连接时长
-- `playbacks`：本次连接触发播放的次数
+- `ip`: visitor IP (without the ephemeral port)
+- `user`: the authenticated username
+- `started` / `ended`: connection start and end times
+- `duration_ms`: total SSH connection duration
+- `playbacks`: how many times playback was triggered during the connection
 
-统计文件默认是 `data/visitors.jsonl`（也可在 `stats.file` 修改，设为空字符串关闭）。服务运行在服务器上时，通过**真实管理 SSH**登录后查看：
+The stats file defaults to `data/visitors.jsonl` (change `stats.file`, or set it to an empty string to disable). On a server, log in over your real management SSH and run:
 
 ```bash
 cd /data/project/rickroll
 ./rickroll view
 ```
 
-常用参数：
+Common flags:
 
 ```bash
 ./rickroll view -limit 50
 ./rickroll view -config /data/project/rickroll/config.yaml
 ```
 
-输出包含被 Rickroll 的成功连接数、独立 IP、总/平均连接时长、播放次数、最近访客和按 IP 汇总。
+Output includes successful Rickrolled connections, unique IPs, unique accounts, total and average connection time, playback count, recent visitors (with account names), and a per-IP breakdown.
 
-## 终端要求
+## Terminal requirements
 
-- 支持 UTF-8、ANSI 256 色和 `▀`（Upper Half Block）的终端即可
-- 推荐至少 `80×24`；小一些也能播放，会自动降采样
-- 声音不会通过 SSH 传过去，这是纯字符画版本
+- Any terminal with UTF-8, ANSI 256 colors, and `▀` (Upper Half Block) support
+- `80×24` or larger recommended; smaller terminals still play, downsampled
+- Audio is not transmitted over SSH; this is a pure character-art rendition
 
-## 重新生成字符画
+## Regenerating the animation
 
-仓库里已经包含全部 5 档资源（`internal/player/assets/rickroll-<宽>x<高>.rkf.gz`），所以直接构建即可。如果需要从 `rickroll.mp4` 全部重新生成：
+The repo already ships all 5 tiers (`internal/player/assets/rickroll-<width>x<height>.rkf.gz`), so a plain build works. To regenerate everything from `rickroll.mp4`:
 
 ```bash
 make asset
 ```
 
-它会依次生成 60×34、78×44、100×56、120×68、160×90 五档。单档手动生成示例：
+To produce a single tier, or convert a different video, use [`./rickroll convert`](#converting-a-video-to-character-art):
+
+```bash
+./rickroll convert rickroll.mp4 -width 120 -height 68 -fps 12.5 \
+  -out internal/player/assets/rickroll-120x68.rkf.gz
+```
+
+It produces exactly the same output as the developer tool:
 
 ```bash
 go run ./tools/genasset -video rickroll.mp4 -width 120 -height 68 \
@@ -196,42 +279,46 @@ go run ./tools/genasset -video rickroll.mp4 -width 120 -height 68 \
   -out internal/player/assets/rickroll-120x68.rkf.gz
 ```
 
-生成器也支持从 stdin 读取：`... | go run ./tools/genasset -in - ...`。
+The generator can also read from stdin: `... | go run ./tools/genasset -in - ...`.
 
-生成逻辑：
+How generation works:
 
-1. ffmpeg 将视频缩放到对应档位（如 60×34 / 160×90），抽成 12.5 fps 的 rgb24 帧
-2. Go 工具把每个像素量化到 xterm-256 调色板
-3. 写入 24 字节头（尺寸、帧率、帧数、时长），gzip 压缩后 `go:embed`
+1. ffmpeg scales the video to the target tier (e.g. 60×34 or 160×90) and extracts rgb24 frames at 12.5 fps
+2. The Go tool quantizes every pixel to the xterm-256 palette
+3. A 24-byte header (size, frame rate, frame count, duration) is written, gzip-compressed, and embedded with `go:embed`
 
-当前资源：每档都是 2663 帧、12.5 fps、213.04 秒；五档合计压缩后约 21.3 MiB（嵌入二进制），运行时解码后约 85 MiB。
+Current assets: every tier is 2663 frames at 12.5 fps, 213.04 seconds long; all five tiers total roughly 21.3 MiB compressed in the binary (about 85 MiB decoded at runtime).
 
-## 项目结构
+## Project layout
 
 ```text
-cmd/rickroll/          程序入口、flag、日志、优雅退出
-internal/config/       YAML 配置加载与校验
-internal/video/        .rkf 帧格式（头部 / 帧 / gzip）
-internal/player/       ANSI 渲染、歌词、时间轴、终端缩放、播放控制
-internal/player/assets/内嵌多分辨率字符画资源
-internal/player/lyrics.lrc  LRC 歌词时间轴
-internal/stats/       访客记录持久化（JSONL）和读取
-internal/sshserver/    SSH 认证、PTY、假 zsh、命令拦截
-tools/genasset/        mp4/rgb24 → 256 色帧资源生成器
+cmd/rickroll/          entry point, server, view / convert subcommands
+internal/config/       YAML config loading and validation (multi-account, any-account mode)
+internal/video/        .rkf frame format, ffmpeg decoding, RGB → palette encoding
+internal/player/       ANSI rendering, lyrics, timeline, terminal scaling, playback control
+internal/player/assets/embedded multi-resolution character-art assets
+internal/player/lyrics.lrc  embedded LRC lyrics (override with playback.lyrics_file)
+internal/stats/        visitor record persistence (JSONL) and reading
+internal/sshserver/    SSH auth, PTY, fake zsh, command interception
+tools/genasset/        mp4/rgb24 → 256-color frame asset generator
 ```
 
-## 测试
+## Tests
 
 ```bash
 make test
 make vet
 ```
 
-测试覆盖配置、帧格式、LRC 解析与时间轴、歌词渲染、分辨率选档/缩放、任意公钥认证、exec 请求、退出命令、访客统计，以及完整的 SSH 密码/密钥登录 → PTY → 假 shell → 输入命令 → 播放 → 窗口放大触发换档 → 按 `q` 返回提示符 → `exit` / `Ctrl+D` 退出的链路。
+Coverage includes configuration (multi-account, duplicate usernames, any-account mode, external lyrics path), the frame format, RGB → palette encoding, `convert` flags and output, LRC parsing and timeline, external lyrics loading, lyric rendering, resolution selection/scaling, any-public-key auth, exec requests, disconnect commands, visitor stats, and the full SSH password/key login → PTY → fake shell → command → playback → resize-driven tier switch → `q` back to the prompt → `exit` / `Ctrl+D` flow.
 
-## 注意
+## Caveats
 
-- 默认监听 `0.0.0.0:2222`，默认密码是公开的，并且默认接受任意 SSH 公钥。**不要把它当作真的 SSH 服务，也不要在公网暴露后忘记这一点。**
-- 它不会执行任何命令，不是蜜罐，也不采集凭据；但播放会占用连接带宽，公开部署前请自行加防火墙/限速。
-- `rickroll.mp4` 仅用于生成资源；运行时不读取它。
-- 请仅将此项目用于朋友间玩笑和本地演示，并遵守视频素材的版权要求。
+- It listens on `0.0.0.0:2222` by default, the default passwords are public, and any SSH public key is accepted; with `accept_any_account` enabled, literally any username/password works. **Do not treat it as a real SSH service, and do not forget this once it is exposed to the internet.**
+- It executes nothing, is not a honeypot, and collects no credentials — but playback consumes connection bandwidth, so add firewalling/rate limits before a public deployment.
+- `rickroll.mp4` is only used to generate assets; it is never read at runtime.
+- Please use this project only for jokes among friends and local demos, and respect the copyright terms of the video material.
+
+## License
+
+[MIT](LICENSE)

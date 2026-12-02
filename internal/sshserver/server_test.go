@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -262,6 +263,109 @@ func TestConfiguredCredentials(t *testing.T) {
 	waitFor(t, &got, "admin@prod-db-01")
 }
 
+func TestMultipleAccountsLogin(t *testing.T) {
+	accounts := []config.Account{
+		{Username: "alice", Password: "alice-pass"},
+		{Username: "deploy", Password: "s3cret"},
+	}
+	addr := startServerWith(t, func(c *config.Config) {
+		c.Auth.Accounts = accounts
+		c.Auth.AcceptAnyKey = false
+	})
+
+	if _, err := ssh.Dial("tcp", addr, clientConfigFor("alice", "nope")); err == nil {
+		t.Fatal("wrong password was accepted")
+	}
+	if _, err := ssh.Dial("tcp", addr, clientConfigFor("alice", "s3cret")); err == nil {
+		t.Fatal("password belonging to another account was accepted")
+	}
+
+	for _, acct := range accounts {
+		client, err := ssh.Dial("tcp", addr, clientConfigFor(acct.Username, acct.Password))
+		if err != nil {
+			t.Fatalf("login as %s: %v", acct.Username, err)
+		}
+		session, err := client.NewSession()
+		if err != nil {
+			t.Fatalf("%s session: %v", acct.Username, err)
+		}
+		stdout, err := session.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got capture
+		go func() { _, _ = io.Copy(&got, stdout) }()
+		if err := session.RequestPty("xterm-256color", 24, 80, ssh.TerminalModes{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := session.Shell(); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, &got, acct.Username+"@prod-db-01")
+		_ = session.Close()
+		_ = client.Close()
+	}
+}
+
+func TestAcceptAnyAccountLogin(t *testing.T) {
+	addr := startServerWith(t, func(c *config.Config) {
+		c.Auth.Accounts = []config.Account{{Username: "root", Password: "unused"}}
+		c.Auth.AcceptAnyAccount = true
+		c.Auth.AcceptAnyKey = false
+	})
+
+	client, err := ssh.Dial("tcp", addr, clientConfigFor("someone-random", "also-random"))
+	if err != nil {
+		t.Fatalf("any-account login failed: %v", err)
+	}
+	defer client.Close()
+
+	session, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	stdout, err := session.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got capture
+	go func() { _, _ = io.Copy(&got, stdout) }()
+	if err := session.RequestPty("xterm-256color", 24, 80, ssh.TerminalModes{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Shell(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, &got, "someone-random@prod-db-01")
+}
+
+func TestPublicKeyAcceptedForEveryAccount(t *testing.T) {
+	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := startServerWith(t, func(c *config.Config) {
+		c.Auth.Accounts = []config.Account{
+			{Username: "alice", Password: "alice-pass"},
+			{Username: "deploy", Password: "s3cret"},
+		}
+	})
+
+	client, err := ssh.Dial("tcp", addr, publicKeyConfig("deploy", signer))
+	if err != nil {
+		t.Fatalf("public key login as deploy: %v", err)
+	}
+	_ = client.Close()
+	if _, err := ssh.Dial("tcp", addr, publicKeyConfig("nobody", signer)); err == nil {
+		t.Fatal("public key login with unlisted username was accepted")
+	}
+}
+
 func TestSSHExecCommand(t *testing.T) {
 	addr := startServer(t)
 	client, err := ssh.Dial("tcp", addr, clientConfig("Aa123456"))
@@ -385,6 +489,56 @@ func TestAnyPublicKeyAcceptedAndExit(t *testing.T) {
 	if _, err := ssh.Dial("tcp", addr, publicKeyConfig("admin", signer)); err == nil {
 		t.Fatal("public key login with wrong username was accepted")
 	}
+}
+
+func TestExternalLyricsPlayed(t *testing.T) {
+	lyricsPath := filepath.Join(t.TempDir(), "lyrics.lrc")
+	body := "[00:00.00]External subtitle one\n[00:05.00]External subtitle two\n"
+	if err := os.WriteFile(lyricsPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addr := startServerWith(t, func(c *config.Config) {
+		c.Playback.LyricsFile = lyricsPath
+	})
+
+	client, err := ssh.Dial("tcp", addr, clientConfig("Aa123456"))
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer client.Close()
+	session, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	stdin, err := session.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := session.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got capture
+	go func() { _, _ = io.Copy(&got, stdout) }()
+	if err := session.RequestPty("xterm-256color", 24, 80, ssh.TerminalModes{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Shell(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, &got, "root@prod-db-01")
+
+	if _, err := io.WriteString(stdin, "uptime\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, &got, "\x1b[?1049h")
+	waitFor(t, &got, "External subtitle one")
+	waitFor(t, &got, "External subtitle two")
+	if _, err := io.WriteString(stdin, "q"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, &got, "\x1b[?1049l")
 }
 
 func TestClosingHelperSessionDoesNotKillTransport(t *testing.T) {

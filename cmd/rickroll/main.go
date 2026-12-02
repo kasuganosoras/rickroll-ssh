@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/akkariin/rickroll/internal/config"
@@ -17,13 +18,39 @@ import (
 
 var version = "dev"
 
+const usage = `Usage:
+  rickroll                              start the fake SSH server
+  rickroll view [flags]                 show visitor statistics
+  rickroll convert [flags] <video>      generate a character-art asset from a video
+
+Server flags:
+  -config <file>   path to YAML config (default config.yaml)
+  -listen <addr>   override server.listen (e.g. 0.0.0.0:2222)
+  -version         print version and exit
+  -debug           enable debug logging
+
+Run "rickroll convert -h" for conversion flags.
+`
+
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "view" {
-		if err := runView(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "rickroll view:", err)
-			os.Exit(1)
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "view":
+			if err := runView(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, "rickroll view:", err)
+				os.Exit(1)
+			}
+			return
+		case "convert":
+			if err := runConvert(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, "rickroll convert:", err)
+				os.Exit(1)
+			}
+			return
+		case "help", "usage":
+			fmt.Fprint(os.Stdout, usage)
+			return
 		}
-		return
 	}
 	runServer()
 }
@@ -74,7 +101,8 @@ func runServer() {
 
 	logger.Info("rickroll ssh ready",
 		"version", version,
-		"user", cfg.Auth.Username,
+		"accounts", strings.Join(cfg.Auth.Usernames(), ","),
+		"accept_any_account", cfg.Auth.AcceptAnyAccount,
 		"config", *configPath)
 	if err := srv.Serve(ctx); err != nil {
 		logger.Error("server stopped with error", "error", err)

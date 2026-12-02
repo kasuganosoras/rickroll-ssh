@@ -46,6 +46,7 @@ type session struct {
 	srv     *Server
 	ch      ssh.Channel
 	remote  string
+	user    string
 	visitor *visitor
 
 	hasPTY atomic.Bool
@@ -64,7 +65,7 @@ func (s *Server) handleSession(ctx context.Context, conn *ssh.ServerConn, ch ssh
 			s.log.Error("ssh session panic recovered", "remote", conn.RemoteAddr().String(), "panic", r)
 		}
 	}()
-	sess := &session{srv: s, ch: ch, remote: conn.RemoteAddr().String(), visitor: vis}
+	sess := &session{srv: s, ch: ch, remote: conn.RemoteAddr().String(), user: conn.User(), visitor: vis}
 	sess.term.Store("")
 	sess.cols.Store(80)
 	sess.rows.Store(24)
@@ -384,12 +385,21 @@ func (s *session) printMOTD() {
 
 func (s *session) setTitle() {
 	if s.colour() {
-		fmt.Fprintf(s.ch, "\x1b]0;%s@%s: ~\x07", s.srv.cfg.Auth.Username, s.srv.cfg.Shell.Hostname)
+		fmt.Fprintf(s.ch, "\x1b]0;%s@%s: ~\x07", s.username(), s.srv.cfg.Shell.Hostname)
 	}
 }
 
+// username is the account the client actually logged in with, so multi-account
+// deployments show the right prompt instead of a single configured name.
+func (s *session) username() string {
+	if s.user != "" {
+		return s.user
+	}
+	return s.srv.cfg.Auth.Credentials()[0].Username
+}
+
 func (s *session) prompt() {
-	user := s.srv.cfg.Auth.Username
+	user := s.username()
 	host := s.srv.cfg.Shell.Hostname
 	marker := "$"
 	if user == "root" {

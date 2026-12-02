@@ -1,5 +1,6 @@
 # built binary
 /rickroll
+/rickroll.exe
 /dist/
 # runtime state
 /data/
@@ -7,3 +8,6 @@
 /rickroll.mp4
 *.rgb
 *.rkf
+
+# stray runtime data
+/internal/sshserver/data/

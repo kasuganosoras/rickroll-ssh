@@ -1,6 +1,8 @@
 package player
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +69,46 @@ func TestParseLyricsErrorsAndMetadata(t *testing.T) {
 	}
 	if _, err := ParseLyrics(strings.NewReader("no timestamps")); err == nil {
 		t.Fatal("expected empty lyrics error")
+	}
+}
+
+func TestLoadLyricsFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lyrics.lrc")
+	writeLyrics(t, path, "[00:01.00]first line\n[00:05.00]chorus\n")
+
+	l, err := LoadLyricsFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Lines) != 2 {
+		t.Fatalf("lines = %d, want 2", len(l.Lines))
+	}
+	if l.Lines[0].At != time.Second || l.Lines[0].Text != "first line" {
+		t.Fatalf("first line = %+v", l.Lines[0])
+	}
+}
+
+func TestLoadLyricsFileRejectsBadInput(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := LoadLyricsFile(filepath.Join(dir, "missing.lrc")); err == nil {
+		t.Fatal("missing lyrics file was accepted")
+	}
+
+	broken := filepath.Join(dir, "broken.lrc")
+	writeLyrics(t, broken, "not lrc\n")
+	if _, err := LoadLyricsFile(broken); err == nil {
+		t.Fatal("lyrics without timestamps were accepted")
+	}
+
+	if _, err := LoadLyricsFile(dir); err == nil {
+		t.Fatal("a directory was accepted as a lyrics file")
+	}
+}
+
+func writeLyrics(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
