@@ -11,6 +11,13 @@ server:
   ssh_banner: "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5"
   handshake_timeout_seconds: 30
   max_connections: 64
+  # Concurrent connections allowed from one client IP. 0 disables the cap.
+  max_connections_per_ip: 8
+  # SSH session channels allowed on one connection. 0 disables the cap.
+  max_sessions_per_connection: 4
+  # Disconnect authenticated clients that send no input and are not watching a
+  # playback. 0 disables the timeout.
+  idle_timeout_seconds: 600
 
 auth:
   # Accounts that may log in. Add as many as you like.
@@ -49,3 +56,14 @@ stats:
   # Only connections that authenticated and started at least one playback are
   # recorded. Set to an empty string to disable.
   file: "data/visitors.jsonl"
+
+logging:
+  # Log file. Set to an empty string to log only to stderr.
+  file: "data/rickroll.log"
+  # Rotate the file on this interval (Go duration). Use "0" or "" to never
+  # rotate. Rotated files are named like rickroll-20261202-221500.log.
+  rotate: "24h"
+  # Number of rotated files to keep. 0 keeps all of them.
+  keep: 7
+  # Also write logs to stderr, which systemd captures in the journal.
+  stderr: true

@@ -28,6 +28,8 @@
 - 窗口太小时自动等比缩放；窗口变大也不会浪费像素
 - `./rickroll convert input.mp4` 可以从任意视频生成字符画资源
 - 记录成功认证且触发过播放的访客 IP、连接时长和播放次数，可用 `./rickroll view` 查看
+- 支持每 IP 连接数、每连接会话数上限和空闲超时，避免被当成流量放大器
+- 日志写入文件，可按时间间隔自动轮转，保留数量可配置
 - 首次启动自动生成并持久化 Ed25519 SSH 主机密钥
 - 动画帧内嵌进二进制；运行时不依赖 ffmpeg、视频文件或网络
 
@@ -72,6 +74,12 @@ server:
   ssh_banner: "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5"
   handshake_timeout_seconds: 30
   max_connections: 64
+  # 单个客户端 IP 的并发连接上限（0 = 不限制）。
+  max_connections_per_ip: 8
+  # 单个连接允许的 SSH session 通道数（0 = 不限制）。
+  max_sessions_per_connection: 4
+  # 无输入且没有正在播放时，断开已认证连接（0 = 关闭超时）。
+  idle_timeout_seconds: 600
 
 auth:
   # 任意多个账户；用户名不能重复，密码不能为空。
@@ -106,6 +114,16 @@ stats:
   # 成功认证且至少触发过一次播放的连接才会写入。
   # 设为空字符串可关闭统计。
   file: "data/visitors.jsonl"
+
+logging:
+  # 日志文件；留空则只输出到 stderr。
+  file: "data/rickroll.log"
+  # 按该时间间隔轮转（Go duration）。"0" 或 "" 表示不轮转。
+  rotate: "24h"
+  # 保留的轮转文件数量；0 表示全部保留。
+  keep: 7
+  # 同时输出到 stderr（systemd 会收进 journal）。
+  stderr: true
 ```
 
 ### 账户规则
@@ -141,6 +159,34 @@ stats:
 | `Ctrl+D`（空行） | 退出登录 |
 | `Ctrl+L` / `Ctrl+U` / `Ctrl+W` | 清屏 / 清行 / 删词 |
 | 方向键 | 忽略（假 shell 不处理光标移动） |
+
+## 并发限制、空闲超时与日志
+
+这些选项用于防止公网部署被刷成流量放大器：
+
+| 配置 | 默认值 | 行为 |
+| --- | --- | --- |
+| `server.max_connections` | 64 | 全局并发 SSH 连接总数 |
+| `server.max_connections_per_ip` | 8 | 单个客户端 IP 的并发连接数，超出的连接在 SSH 握手前直接断开；`0` 关闭该限制 |
+| `server.max_sessions_per_connection` | 4 | 单个连接允许的 session 通道数（否则一个客户端可以同时开很多路播放）；`0` 关闭该限制 |
+| `server.idle_timeout_seconds` | 600 | 无输入且没有播放中的动画时断开已认证连接；任意按键、通道请求或正在播放都会重置计时；`0` 关闭超时 |
+
+日志单独配置：
+
+```yaml
+logging:
+  file: "data/rickroll.log"
+  rotate: "24h"
+  keep: 7
+  stderr: true
+```
+
+- `file` 是日志文件；留空则只写 stderr。
+- `rotate` 接受 Go duration（`30m`、`6h`、`24h`）。轮转后的文件名为 `rickroll-20261202-221500.log`；`0` 或 `""` 表示只保留一个文件、永不轮转。
+- `keep` 是保留的轮转文件数量；`0` 表示全部保留。
+- `stderr` 同时输出到标准错误，systemd 会收进 journal。
+- 轮转时机在写入日志时检查，所以完全静默的进程会继续使用当前文件，直到下一条日志。
+- 在日志系统初始化之前发生的配置错误仍然只输出到 stderr。
 
 ## 从视频生成字符画
 
@@ -298,6 +344,7 @@ internal/video/        .rkf 帧格式、ffmpeg 解码、RGB→调色板编码
 internal/player/       ANSI 渲染、歌词、时间轴、终端缩放、播放控制
 internal/player/assets/内嵌多分辨率字符画资源
 internal/player/lyrics.lrc  内嵌 LRC 歌词（可用 playback.lyrics_file 指定外部文件）
+internal/logging/      日志初始化与按时间轮转
 internal/stats/       访客记录持久化（JSONL）和读取
 internal/sshserver/    SSH 认证、PTY、假 zsh、命令拦截
 tools/genasset/        mp4/rgb24 → 256 色帧资源生成器
@@ -310,7 +357,7 @@ make test
 make vet
 ```
 
-测试覆盖配置（含多账户、重复用户名、任意账户模式、外部歌词路径）、帧格式、RGB→调色板编码、`convert` 参数与输出、LRC 解析与时间轴、外部歌词加载、歌词渲染、分辨率选档/缩放、任意公钥认证、exec 请求、退出命令、访客统计，以及完整的 SSH 密码/密钥登录 → PTY → 假 shell → 输入命令 → 播放 → 窗口放大触发换档 → 按 `q` 返回提示符 → `exit` / `Ctrl+D` 退出的链路。
+测试覆盖配置（含多账户、重复用户名、任意账户模式、外部歌词路径、并发限制、日志轮转）、帧格式、RGB→调色板编码、`convert` 参数与输出、LRC 解析与时间轴、外部歌词加载、歌词渲染、分辨率选档/缩放、每 IP 连接上限、每连接会话上限、空闲超时、按时间轮转与保留数量、任意公钥认证、exec 请求、退出命令、访客统计，以及完整的 SSH 密码/密钥登录 → PTY → 假 shell → 输入命令 → 播放 → 窗口放大触发换档 → 按 `q` 返回提示符 → `exit` / `Ctrl+D` 退出的链路。
 
 ## 注意
 

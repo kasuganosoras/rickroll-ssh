@@ -58,6 +58,13 @@ func TestValidation(t *testing.T) {
 		{"bad attempts", func(c *config.Config) { c.Auth.MaxAttempts = 0 }},
 		{"bad speed", func(c *config.Config) { c.Playback.Speed = 9 }},
 		{"bad hostname", func(c *config.Config) { c.Shell.Hostname = "two words" }},
+		{"negative per-ip limit", func(c *config.Config) { c.Server.MaxConnectionsPerIP = -1 }},
+		{"negative session limit", func(c *config.Config) { c.Server.MaxSessionsPerConnection = -1 }},
+		{"negative idle timeout", func(c *config.Config) { c.Server.IdleTimeoutSeconds = -1 }},
+		{"bad log rotation", func(c *config.Config) { c.Logging.Rotate = "tomorrow" }},
+		{"rotation too fast", func(c *config.Config) { c.Logging.Rotate = "5s" }},
+		{"no log output", func(c *config.Config) { c.Logging.File = ""; c.Logging.Stderr = false }},
+		{"negative log keep", func(c *config.Config) { c.Logging.Keep = -1 }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -92,6 +99,48 @@ playback:
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLimitsAndLoggingConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	body := `
+server:
+  max_connections_per_ip: 3
+  max_sessions_per_connection: 2
+  idle_timeout_seconds: 90
+logging:
+  file: "logs/server.log"
+  rotate: "6h"
+  keep: 4
+  stderr: false
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.MaxConnectionsPerIP != 3 || cfg.Server.MaxSessionsPerConnection != 2 {
+		t.Fatalf("limits not applied: %+v", cfg.Server)
+	}
+	if cfg.Server.IdleTimeoutSeconds != 90 {
+		t.Fatalf("idle timeout = %d", cfg.Server.IdleTimeoutSeconds)
+	}
+	if cfg.Logging.File != "logs/server.log" || cfg.Logging.Keep != 4 || cfg.Logging.Stderr {
+		t.Fatalf("logging not applied: %+v", cfg.Logging)
+	}
+	rotate, err := cfg.Logging.Rotation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotate.String() != "6h0m0s" {
+		t.Fatalf("rotation = %s", rotate)
+	}
+	if cfg.Server.MaxConnections != config.Default().Server.MaxConnections {
+		t.Fatal("unrelated default was lost")
 	}
 }
 

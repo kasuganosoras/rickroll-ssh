@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/akkariin/rickroll/internal/config"
+	"github.com/akkariin/rickroll/internal/logging"
 	"github.com/akkariin/rickroll/internal/sshserver"
 )
 
@@ -73,14 +74,34 @@ func runServer() {
 	if *debug {
 		level = slog.LevelDebug
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
-	slog.SetDefault(logger)
+	bootstrap := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
-		logger.Error("cannot load configuration", "error", err)
+		bootstrap.Error("cannot load configuration", "error", err)
 		os.Exit(1)
 	}
+	rotate, err := cfg.Logging.Rotation()
+	if err != nil {
+		bootstrap.Error("invalid logging.rotate", "error", err)
+		os.Exit(1)
+	}
+	logger, logCloser, err := logging.New(logging.Options{
+		Path:   cfg.Logging.File,
+		Rotate: rotate,
+		Keep:   cfg.Logging.Keep,
+		Stderr: cfg.Logging.Stderr,
+		Level:  level,
+	})
+	if err != nil {
+		bootstrap.Error("cannot initialize logging", "error", err)
+		os.Exit(1)
+	}
+	if logCloser != nil {
+		defer logCloser.Close()
+	}
+	slog.SetDefault(logger)
+
 	if *listen != "" {
 		cfg.Server.Listen = *listen
 		if err := cfg.Validate(); err != nil {

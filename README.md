@@ -28,6 +28,8 @@ Log in with any account from `config.yaml` (defaults: `root` / `Aa123456` and `d
 - Auto-scales down when the window is too small and never upscales beyond 160×90
 - `./rickroll convert input.mp4` turns any video into a character-art asset
 - Records visitor IPs, connection duration, and playback counts for authenticated sessions that actually played something; inspect with `./rickroll view`
+- Per-IP connection cap, per-connection session cap, and idle timeout to keep the prank from becoming a bandwidth sink
+- File logging with configurable interval-based rotation and retention
 - Generates and persists an Ed25519 SSH host key on first start
 - Animation frames are embedded in the binary: no ffmpeg, video file, or network access at runtime
 
@@ -70,6 +72,13 @@ server:
   ssh_banner: "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5"
   handshake_timeout_seconds: 30
   max_connections: 64
+  # Concurrent connections allowed from one client IP (0 = unlimited).
+  max_connections_per_ip: 8
+  # SSH session channels allowed on one connection (0 = unlimited).
+  max_sessions_per_connection: 4
+  # Close authenticated clients that send no input and are not watching a
+  # playback (0 = disabled).
+  idle_timeout_seconds: 600
 
 auth:
   # Any number of accounts; usernames must be unique, passwords must not be empty.
@@ -106,6 +115,16 @@ stats:
   # Only connections that authenticated and started at least one playback are
   # recorded. Set to an empty string to disable.
   file: "data/visitors.jsonl"
+
+logging:
+  # Log file; empty logs only to stderr.
+  file: "data/rickroll.log"
+  # Rotate on this interval (Go duration). "0" or "" disables rotation.
+  rotate: "24h"
+  # Rotated files to retain; 0 keeps all of them.
+  keep: 7
+  # Mirror logs to stderr (captured by journald).
+  stderr: true
 ```
 
 ### Account rules
@@ -141,6 +160,34 @@ Other flags:
 | `Ctrl+D` (empty line) | Log out |
 | `Ctrl+L` / `Ctrl+U` / `Ctrl+W` | Clear screen / line / previous word |
 | Arrow keys | Ignored (the fake shell does not move the cursor) |
+
+## Limits, idle timeout, and logs
+
+These settings keep a public deployment from turning into a bandwidth sink:
+
+| Setting | Default | Behaviour |
+| --- | --- | --- |
+| `server.max_connections` | 64 | Total concurrent SSH transports |
+| `server.max_connections_per_ip` | 8 | Concurrent transports from one client IP; extra connections are dropped before the SSH handshake. `0` disables the cap |
+| `server.max_sessions_per_connection` | 4 | Session channels on one transport (a client can otherwise open many and play several animations at once). `0` disables the cap |
+| `server.idle_timeout_seconds` | 600 | Closes authenticated connections with no input and no active playback. Any keypress, channel request, or running playback resets the timer. `0` disables it |
+
+Logging is configured separately:
+
+```yaml
+logging:
+  file: "data/rickroll.log"
+  rotate: "24h"
+  keep: 7
+  stderr: true
+```
+
+- `file` receives every log line; leave it empty to log only to stderr.
+- `rotate` accepts a Go duration (`30m`, `6h`, `24h`). Rotated files are named `rickroll-20261202-221500.log`; `0` or `""` keeps a single file.
+- `keep` is the number of rotated files to retain; `0` keeps all of them.
+- `stderr` mirrors output to standard error, which systemd captures in the journal.
+- Rotation is checked when a line is written, so a completely silent server keeps its current file until the next log entry.
+- Configuration errors that happen before the logger is built still go to stderr.
 
 ## Converting a video to character art
 
@@ -298,6 +345,7 @@ internal/video/        .rkf frame format, ffmpeg decoding, RGB → palette encod
 internal/player/       ANSI rendering, lyrics, timeline, terminal scaling, playback control
 internal/player/assets/embedded multi-resolution character-art assets
 internal/player/lyrics.lrc  embedded LRC lyrics (override with playback.lyrics_file)
+internal/logging/      logger setup and interval-based log rotation
 internal/stats/        visitor record persistence (JSONL) and reading
 internal/sshserver/    SSH auth, PTY, fake zsh, command interception
 tools/genasset/        mp4/rgb24 → 256-color frame asset generator
@@ -310,7 +358,7 @@ make test
 make vet
 ```
 
-Coverage includes configuration (multi-account, duplicate usernames, any-account mode, external lyrics path), the frame format, RGB → palette encoding, `convert` flags and output, LRC parsing and timeline, external lyrics loading, lyric rendering, resolution selection/scaling, any-public-key auth, exec requests, disconnect commands, visitor stats, and the full SSH password/key login → PTY → fake shell → command → playback → resize-driven tier switch → `q` back to the prompt → `exit` / `Ctrl+D` flow.
+Coverage includes configuration (multi-account, duplicate usernames, any-account mode, external lyrics path, limits, log rotation), the frame format, RGB → palette encoding, `convert` flags and output, LRC parsing and timeline, external lyrics loading, lyric rendering, resolution selection/scaling, per-IP and per-session limits, idle timeouts, time-based log rotation and retention, any-public-key auth, exec requests, disconnect commands, visitor stats, and the full SSH password/key login → PTY → fake shell → command → playback → resize-driven tier switch → `q` back to the prompt → `exit` / `Ctrl+D` flow.
 
 ## Caveats
 

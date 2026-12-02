@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -28,6 +29,7 @@ type Config struct {
 	Shell    ShellConfig    `yaml:"shell"`
 	Playback PlaybackConfig `yaml:"playback"`
 	Stats    StatsConfig    `yaml:"stats"`
+	Logging  LoggingConfig  `yaml:"logging"`
 }
 
 // ServerConfig controls the listener and SSH identification.
@@ -37,6 +39,15 @@ type ServerConfig struct {
 	SSHBanner               string `yaml:"ssh_banner"`
 	HandshakeTimeoutSeconds int    `yaml:"handshake_timeout_seconds"`
 	MaxConnections          int    `yaml:"max_connections"`
+	// MaxConnectionsPerIP caps concurrent connections from one client IP.
+	// Zero disables the per-IP cap.
+	MaxConnectionsPerIP int `yaml:"max_connections_per_ip"`
+	// MaxSessionsPerConnection caps SSH session channels on one connection.
+	// Zero disables the cap.
+	MaxSessionsPerConnection int `yaml:"max_sessions_per_connection"`
+	// IdleTimeoutSeconds closes authenticated connections that send no input
+	// and have no active playback. Zero disables the timeout.
+	IdleTimeoutSeconds int `yaml:"idle_timeout_seconds"`
 }
 
 // Account is one accepted username/password pair.
@@ -138,16 +149,48 @@ type StatsConfig struct {
 	File string `yaml:"file"`
 }
 
+// LoggingConfig controls where logs are written and how they rotate.
+type LoggingConfig struct {
+	// File is the log path. Empty disables file logging.
+	File string `yaml:"file"`
+	// Rotate is a Go duration such as "24h" or "1h30m". Empty or "0" keeps a
+	// single file and never rotates it.
+	Rotate string `yaml:"rotate"`
+	// Keep is how many rotated files to retain. Zero keeps all of them.
+	Keep int `yaml:"keep"`
+	// Stderr mirrors logs to standard error as well (systemd/journald).
+	Stderr bool `yaml:"stderr"`
+}
+
+// Rotation parses Rotate. A blank value means rotation is disabled.
+func (l LoggingConfig) Rotation() (time.Duration, error) {
+	s := strings.TrimSpace(l.Rotate)
+	if s == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("parse %q: %w", l.Rotate, err)
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("%q must not be negative", l.Rotate)
+	}
+	return d, nil
+}
+
 // Default returns the built-in configuration. It is also the value used when
 // config.yaml is absent.
 func Default() Config {
 	return Config{
 		Server: ServerConfig{
-			Listen:                  "0.0.0.0:2222",
-			HostKey:                 "data/host_key",
-			SSHBanner:               "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5",
-			HandshakeTimeoutSeconds: 30,
-			MaxConnections:          64,
+			Listen:                   "0.0.0.0:2222",
+			HostKey:                  "data/host_key",
+			SSHBanner:                "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5",
+			HandshakeTimeoutSeconds:  30,
+			MaxConnections:           64,
+			MaxConnectionsPerIP:      8,
+			MaxSessionsPerConnection: 4,
+			IdleTimeoutSeconds:       600,
 		},
 		Auth: AuthConfig{
 			Username:     DefaultUsername,
@@ -163,6 +206,12 @@ func Default() Config {
 		},
 		Playback: PlaybackConfig{Speed: 1.0},
 		Stats:    StatsConfig{File: "data/visitors.jsonl"},
+		Logging: LoggingConfig{
+			File:   "data/rickroll.log",
+			Rotate: "24h",
+			Keep:   7,
+			Stderr: true,
+		},
 	}
 }
 
@@ -210,6 +259,15 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.MaxConnections <= 0 || c.Server.MaxConnections > 10000 {
 		return errors.New("server.max_connections must be between 1 and 10000")
+	}
+	if c.Server.MaxConnectionsPerIP < 0 || c.Server.MaxConnectionsPerIP > 10000 {
+		return errors.New("server.max_connections_per_ip must be between 0 and 10000")
+	}
+	if c.Server.MaxSessionsPerConnection < 0 || c.Server.MaxSessionsPerConnection > 1024 {
+		return errors.New("server.max_sessions_per_connection must be between 0 and 1024")
+	}
+	if c.Server.IdleTimeoutSeconds < 0 || c.Server.IdleTimeoutSeconds > 86400 {
+		return errors.New("server.idle_timeout_seconds must be between 0 and 86400")
 	}
 	if len(c.Auth.Accounts) > 0 {
 		seen := make(map[string]struct{}, len(c.Auth.Accounts))
@@ -260,6 +318,17 @@ func (c *Config) Validate() error {
 	}
 	if c.Playback.Speed < 0.1 || c.Playback.Speed > 4.0 {
 		return errors.New("playback.speed must be between 0.1 and 4.0")
+	}
+	if strings.TrimSpace(c.Logging.File) == "" && !c.Logging.Stderr {
+		return errors.New("logging.file and logging.stderr cannot both be empty")
+	}
+	if c.Logging.Keep < 0 || c.Logging.Keep > 1000 {
+		return errors.New("logging.keep must be between 0 and 1000")
+	}
+	if rotate, err := c.Logging.Rotation(); err != nil {
+		return fmt.Errorf("logging.rotate: %w", err)
+	} else if rotate > 0 && rotate < time.Minute {
+		return errors.New("logging.rotate must be at least 1m, or 0 to disable rotation")
 	}
 	return nil
 }

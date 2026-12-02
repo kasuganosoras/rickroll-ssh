@@ -48,6 +48,7 @@ type session struct {
 	remote  string
 	user    string
 	visitor *visitor
+	conn    *connState
 
 	hasPTY atomic.Bool
 	cols   atomic.Int32
@@ -58,14 +59,14 @@ type session struct {
 	closeTransport atomic.Bool
 }
 
-func (s *Server) handleSession(ctx context.Context, conn *ssh.ServerConn, ch ssh.Channel, requests <-chan *ssh.Request, vis *visitor) {
+func (s *Server) handleSession(ctx context.Context, conn *ssh.ServerConn, st *connState, ch ssh.Channel, requests <-chan *ssh.Request, vis *visitor) {
 	defer ch.Close()
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("ssh session panic recovered", "remote", conn.RemoteAddr().String(), "panic", r)
 		}
 	}()
-	sess := &session{srv: s, ch: ch, remote: conn.RemoteAddr().String(), user: conn.User(), visitor: vis}
+	sess := &session{srv: s, ch: ch, remote: conn.RemoteAddr().String(), user: conn.User(), visitor: vis, conn: st}
 	sess.term.Store("")
 	sess.cols.Store(80)
 	sess.rows.Store(24)
@@ -73,6 +74,7 @@ func (s *Server) handleSession(ctx context.Context, conn *ssh.ServerConn, ch ssh
 	var wg sync.WaitGroup
 	started := false
 	for req := range requests {
+		sess.touch()
 		switch req.Type {
 		case "pty-req":
 			var pty ptyRequestMsg
@@ -187,6 +189,24 @@ func (s *session) colour() bool {
 	return term != "" && term != "dumb"
 }
 
+func (s *session) touch() {
+	if s.conn != nil {
+		s.conn.touch()
+	}
+}
+
+func (s *session) beginBusy() {
+	if s.conn != nil {
+		s.conn.beginBusy()
+	}
+}
+
+func (s *session) endBusy() {
+	if s.conn != nil {
+		s.conn.endBusy()
+	}
+}
+
 func (s *session) runShell(ctx context.Context) {
 	defer s.closeChannel()
 
@@ -194,7 +214,7 @@ func (s *session) runShell(ctx context.Context) {
 	s.printMOTD()
 
 	keys := make(chan key, 64)
-	go readKeys(s.ch, keys)
+	go readKeys(s.ch, keys, s.touch)
 
 	line := make([]rune, 0, 128)
 	s.prompt()
@@ -283,7 +303,7 @@ func (s *session) runExec(ctx context.Context, command string) {
 		return
 	}
 	keys := make(chan key, 64)
-	go readKeys(s.ch, keys)
+	go readKeys(s.ch, keys, s.touch)
 	s.runCommand(ctx, command, keys)
 }
 
@@ -305,6 +325,9 @@ func (s *session) runCommand(ctx context.Context, command string, keys <-chan ke
 // play renders the animation. Returning nil after a q/Ctrl-C abort is
 // intentional: the caller then draws a fresh prompt.
 func (s *session) play(ctx context.Context, keys <-chan key) error {
+	s.beginBusy()
+	defer s.endBusy()
+
 	pctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -418,7 +441,7 @@ func (s *session) redraw(line []rune) {
 	_, _ = io.WriteString(s.ch, string(line))
 }
 
-func readKeys(r io.Reader, out chan<- key) {
+func readKeys(r io.Reader, out chan<- key, onRead func()) {
 	defer close(out)
 	br := bufio.NewReaderSize(r, 256)
 	for {
@@ -426,6 +449,9 @@ func readKeys(r io.Reader, out chan<- key) {
 		if err != nil {
 			out <- key{err: err}
 			return
+		}
+		if onRead != nil {
+			onRead()
 		}
 		if ru == 0x1b {
 			// Consume arrows, function keys and other CSI/SS3 sequences. We

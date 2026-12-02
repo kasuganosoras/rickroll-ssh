@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
@@ -31,6 +32,7 @@ type Server struct {
 	sshCfg *ssh.ServerConfig
 	stats  *stats.Store
 	sem    chan struct{}
+	ips    *ipLimiter
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -72,6 +74,7 @@ func New(cfg config.Config, logger *slog.Logger) (*Server, error) {
 		player: p,
 		stats:  store,
 		sem:    make(chan struct{}, cfg.Server.MaxConnections),
+		ips:    newIPLimiter(cfg.Server.MaxConnectionsPerIP),
 		conns:  make(map[net.Conn]struct{}),
 	}
 
@@ -194,8 +197,17 @@ func (s *Server) Serve(ctx context.Context) error {
 			_ = conn.Close()
 			continue
 		}
+		ip := clientIP(conn.RemoteAddr())
+		if !s.ips.acquire(ip) {
+			s.log.Warn("per-ip connection limit reached",
+				"remote", conn.RemoteAddr().String(), "ip", ip)
+			<-s.sem
+			_ = conn.Close()
+			continue
+		}
 		if !s.track(conn) {
 			<-s.sem
+			s.ips.release(ip)
 			_ = conn.Close()
 			return nil
 		}
@@ -203,6 +215,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		go func(conn net.Conn) {
 			defer s.wg.Done()
 			defer func() { <-s.sem }()
+			defer s.ips.release(ip)
 			defer s.untrack(conn)
 			s.handleConn(ctx, conn)
 		}(conn)
@@ -240,6 +253,12 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 		return
 	}
 	defer conn.Close()
+	st := newConnState(raw)
+	done := make(chan struct{})
+	defer close(done)
+	if timeout := time.Duration(s.cfg.Server.IdleTimeoutSeconds) * time.Second; timeout > 0 {
+		go s.watchIdle(st, timeout, done)
+	}
 	vis := &visitor{ip: clientIP(raw.RemoteAddr()), user: conn.User(), started: time.Now()}
 	defer func() {
 		if !s.stats.Enabled() || vis.plays.Load() == 0 {
@@ -266,20 +285,40 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 	s.log.Info("ssh session opened", "remote", remote, "user", conn.User(), "client", string(conn.ClientVersion()))
 
 	go ssh.DiscardRequests(reqs)
+	maxSessions := s.cfg.Server.MaxSessionsPerConnection
+	var active chan struct{}
+	if maxSessions > 0 {
+		active = make(chan struct{}, maxSessions)
+	}
 	for newChan := range chans {
 		if newChan.ChannelType() != "session" {
 			_ = newChan.Reject(ssh.UnknownChannelType, "only session channels are supported")
 			continue
 		}
+		if active != nil {
+			select {
+			case active <- struct{}{}:
+			default:
+				_ = newChan.Reject(ssh.ResourceShortage, "too many sessions on this connection")
+				continue
+			}
+		}
+		st.touch()
 		ch, requests, err := newChan.Accept()
 		if err != nil {
+			if active != nil {
+				<-active
+			}
 			s.log.Debug("accept session channel", "remote", remote, "error", err)
 			continue
 		}
 		s.wg.Add(1)
 		go func(ch ssh.Channel, requests <-chan *ssh.Request) {
 			defer s.wg.Done()
-			s.handleSession(ctx, conn, ch, requests, vis)
+			if active != nil {
+				defer func() { <-active }()
+			}
+			s.handleSession(ctx, conn, st, ch, requests, vis)
 		}(ch, requests)
 	}
 	s.log.Info("ssh session closed", "remote", remote)
@@ -336,6 +375,9 @@ func clientIP(addr net.Addr) string {
 	host, _, err := net.SplitHostPort(addr.String())
 	if err != nil {
 		return addr.String()
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Unmap().String()
 	}
 	return host
 }
